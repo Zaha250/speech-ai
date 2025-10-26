@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🎤 Голосовой AI Ассистент</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            max-width: 500px;
+            width: 100%;
+            text-align: center;
+        }
+
+        .header {
+            margin-bottom: 30px;
+        }
+
+        .header h1 {
+            color: #333;
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+
+        .header p {
+            color: #666;
+            font-size: 16px;
+        }
+
+        .status {
+            background: #f8f9fa;
+            border-radius: 10px;
+            padding: 15px;
+            margin-bottom: 20px;
+            border-left: 4px solid #28a745;
+        }
+
+        .status.error {
+            border-left-color: #dc3545;
+            background: #f8d7da;
+        }
+
+        .status.recording {
+            border-left-color: #007bff;
+            background: #d1ecf1;
+        }
+
+        .mic-button {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            border-radius: 50%;
+            width: 100px;
+            height: 100px;
+            color: white;
+            font-size: 40px;
+            cursor: pointer;
+            margin: 20px 0;
+            transition: all 0.3s ease;
+            box-shadow: 0 10px 20px rgba(102, 126, 234, 0.3);
+        }
+
+        .mic-button:hover {
+            transform: scale(1.05);
+            box-shadow: 0 15px 30px rgba(102, 126, 234, 0.4);
+        }
+
+        .mic-button.recording {
+            background: linear-gradient(135deg, #ff6b6b 0%, #ee5a24 100%);
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.1); }
+            100% { transform: scale(1); }
+        }
+
+        .results {
+            background: #f8f9fa;
+            border-radius: 10px;
+            padding: 20px;
+            margin-top: 20px;
+            min-height: 100px;
+            text-align: left;
+        }
+
+        .result-item {
+            padding: 10px;
+            margin: 5px 0;
+            background: white;
+            border-radius: 5px;
+            border-left: 3px solid #667eea;
+        }
+
+        .result-item.final {
+            border-left-color: #28a745;
+            background: #f0fff0;
+        }
+
+        .commands {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+
+        .command-btn {
+            padding: 8px 16px;
+            border: 1px solid #ddd;
+            background: white;
+            border-radius: 20px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-size: 14px;
+        }
+
+        .command-btn:hover {
+            background: #667eea;
+            color: white;
+            border-color: #667eea;
+        }
+
+        .hidden {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>🎤 AI Ассистент</h1>
+        <p>Нажмите и говорите - ваш голос будет распознан</p>
+    </div>
+
+    <div id="status" class="status">
+        🔄 Подключаемся к серверу...
+    </div>
+
+    <button id="micButton" class="mic-button" disabled>
+        🎤
+    </button>
+
+    <div class="commands">
+        <button class="command-btn" onclick="toggleLanguage()">🇷🇺 Русский</button>
+        <button class="command-btn" onclick="clearResults()">🧹 Очистить</button>
+        <button class="command-btn" onclick="toggleContinuous()">🔄 Непрерывный режим</button>
+    </div>
+
+    <div class="results" id="results">
+        <div class="result-item">Здесь будут появляться распознанные фразы...</div>
+    </div>
+</div>
+
+<script>
+    class SpeechRecognitionApp {
+        constructor() {
+            this.socket = io();
+            this.recognition = null;
+            this.isRecording = false;
+            this.isContinuous = false;
+            this.language = 'ru-RU';
+
+            this.setupSocket();
+            this.setupRecognition();
+            this.setupUI();
+        }
+
+        setupSocket() {
+            this.socket.on('connect', () => {
+                this.updateStatus('✅ Подключено к серверу', 'success');
+                document.getElementById('micButton').disabled = false;
+            });
+
+            this.socket.on('disconnect', () => {
+                this.updateStatus('❌ Отключено от сервера', 'error');
+                document.getElementById('micButton').disabled = true;
+            });
+
+            this.socket.on('assistant-command', (data) => {
+                this.handleAssistantCommand(data);
+            });
+        }
+
+        setupRecognition() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+            if (!SpeechRecognition) {
+                this.updateStatus('❌ Ваш браузер не поддерживает распознавание речи', 'error');
+                return;
+            }
+
+            this.recognition = new SpeechRecognition();
+            this.recognition.continuous = this.isContinuous;
+            this.recognition.interimResults = true;
+            this.recognition.lang = this.language;
+            this.recognition.maxAlternatives = 1;
+
+            this.recognition.onstart = () => {
+                this.isRecording = true;
+                this.updateStatus('🎤 Слушаю... Говорите!', 'recording');
+                this.socket.emit('speech-start');
+                this.updateButtonState();
+            };
+
+            this.recognition.onend = () => {
+                this.isRecording = false;
+                this.updateStatus('✅ Готов к работе', 'success');
+                this.socket.emit('speech-end');
+                this.updateButtonState();
+
+                // Автоматически перезапускаем в непрерывном режиме
+                if (this.isContinuous) {
+                    setTimeout(() => this.startRecording(), 500);
+                }
+            };
+
+            this.recognition.onresult = (event) => {
+                let finalText = '';
+                let interimText = '';
+
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                    const transcript = event.results[i][0].transcript;
+                    if (event.results[i].isFinal) {
+                        finalText += transcript;
+                    } else {
+                        interimText += transcript;
+                    }
+                }
+
+                if (finalText) {
+                    this.addResult(finalText, true);
+                    this.socket.emit('speech-result', {
+                        text: finalText,
+                        isFinal: true
+                    });
+                } else if (interimText) {
+                    this.addResult(interimText, false);
+                    this.socket.emit('speech-result', {
+                        text: interimText,
+                        isFinal: false
+                    });
+                }
+            };
+
+            this.recognition.onerror = (event) => {
+                console.error('Speech recognition error:', event.error);
+                this.updateStatus(`❌ Ошибка: ${event.error}`, 'error');
+                this.socket.emit('speech-error', event.error);
+            };
+
+            this.updateStatus('✅ Распознавание речи доступно', 'success');
+        }
+
+        setupUI() {
+            document.getElementById('micButton').addEventListener('mousedown', () => {
+                this.startRecording();
+            });
+
+            document.getElementById('micButton').addEventListener('mouseup', () => {
+                if (!this.isContinuous) {
+                    this.stopRecording();
+                }
+            });
+
+            document.getElementById('micButton').addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                this.startRecording();
+            });
+
+            document.getElementById('micButton').addEventListener('touchend', (e) => {
+                e.preventDefault();
+                if (!this.isContinuous) {
+                    this.stopRecording();
+                }
+            });
+        }
+
+        startRecording() {
+            if (this.recognition && !this.isRecording) {
+                try {
+                    this.recognition.start();
+                } catch (error) {
+                    console.log('Recognition already started');
+                }
+            }
+        }
+
+        stopRecording() {
+            if (this.recognition && this.isRecording) {
+                this.recognition.stop();
+            }
+        }
+
+        updateStatus(message, type = 'success') {
+            const statusEl = document.getElementById('status');
+            statusEl.textContent = message;
+            statusEl.className = `status ${type}`;
+        }
+
+        updateButtonState() {
+            const button = document.getElementById('micButton');
+            if (this.isRecording) {
+                button.classList.add('recording');
+                button.innerHTML = '⏹️';
+            } else {
+                button.classList.remove('recording');
+                button.innerHTML = '🎤';
+            }
+        }
+
+        addResult(text, isFinal) {
+            const resultsEl = document.getElementById('results');
+            const resultItem = document.createElement('div');
+            resultItem.className = `result-item ${isFinal ? 'final' : 'interim'}`;
+            resultItem.textContent = text;
+
+            if (isFinal) {
+                resultsEl.insertBefore(resultItem, resultsEl.firstChild);
+                // Ограничиваем количество результатов
+                if (resultsEl.children.length > 10) {
+                    resultsEl.removeChild(resultsEl.lastChild);
+                }
+            } else {
+                // Обновляем промежуточный результат
+                const interimResult = resultsEl.querySelector('.result-item.interim');
+                if (interimResult) {
+                    interimResult.textContent = text;
+                } else {
+                    resultItem.className = 'result-item interim';
+                    resultsEl.insertBefore(resultItem, resultsEl.firstChild);
+                }
+            }
+        }
+
+        handleAssistantCommand(data) {
+            switch (data.command) {
+                case 'clear':
+                    this.clearResults();
+                    break;
+                case 'response':
+                    this.addResult(`🤖 Ассистент: ${data.text}`, true);
+                    break;
+            }
+        }
+
+        clearResults() {
+            document.getElementById('results').innerHTML =
+                '<div class="result-item">Здесь будут появляться распознанные фразы...</div>';
+        }
+
+        toggleContinuousMode() {
+            this.isContinuous = !this.isContinuous;
+            if (this.recognition) {
+                this.recognition.continuous = this.isContinuous;
+            }
+        }
+
+        toggleLanguage() {
+            this.language = this.language === 'ru-RU' ? 'en-US' : 'ru-RU';
+            if (this.recognition) {
+                this.recognition.lang = this.language;
+            }
+        }
+    }
+
+    // Глобальные функции для кнопок
+    function toggleContinuous() {
+        app.toggleContinuousMode();
+    }
+
+    function clearResults() {
+        app.clearResults();
+    }
+
+    function toggleLanguage() {
+        app.toggleLanguage();
+    }
+
+    // Инициализация при загрузке
+    let app;
+    document.addEventListener('DOMContentLoaded', () => {
+        app = new SpeechRecognitionApp();
+    });
+</script>
+</body>
+</html>
